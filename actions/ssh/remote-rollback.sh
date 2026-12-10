@@ -173,3 +173,4 @@ fi
 # does not share this session's /tmp.
 reset_silverstripe_web_cache
 restart_php_supervisor
+cleanup_silverstripe_web_cache_staging

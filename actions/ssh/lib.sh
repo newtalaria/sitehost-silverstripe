@@ -84,20 +84,59 @@ wait_for_backup_root() {
 # temp dir. The SSH session and php-fpm are different containers and do not
 # share /tmp, so `sake dev/build flush=all` never clears the cache the site
 # serves. Silverstripe prefers <app>/silverstripe-cache when that directory
-# exists, and both containers see the application path. Recreate it empty so
-# the next web request compiles the files now on disk.
+# exists, and both containers see the application path. Swap in a fresh empty
+# directory atomically so php-fpm never races rm on the live cache name.
 reset_silverstripe_web_cache() {
-  local cache="${SITEHOST_APP_PATH}/silverstripe-cache"
-  local old_umask
-  assert_absolute_path "SITEHOST_APP_PATH" "$SITEHOST_APP_PATH"
+  local app="$SITEHOST_APP_PATH"
+  local cache="${app}/silverstripe-cache"
+  local run_id new_dir old_dir mode ht_src
+  assert_absolute_path "SITEHOST_APP_PATH" "$app"
+  run_id="$$-$(date +%s)-${RANDOM}"
+  new_dir="${app}/silverstripe-cache.new.${run_id}"
+  old_dir="${app}/silverstripe-cache.old.${run_id}"
   echo "Resetting the Silverstripe cache the web server reads: ${cache}"
-  rm -rf -- "$cache"
-  old_umask="$(umask)"
-  umask 0
-  mkdir -m 0777 "$cache"
-  umask "$old_umask"
-  printf '%s\n' 'Require all denied' > "${cache}/.htaccess"
-  chmod 0777 "$cache"
+  if [[ -d "$cache" ]]; then
+    mode="$(python3 -c "import os, stat, sys; print(format(os.stat(sys.argv[1]).st_mode & 0o777, 'o')[-3:])" "$cache")"
+  else
+    mode="777"
+  fi
+  mkdir -m "${mode}" "$new_dir"
+  ht_src="${cache}/.htaccess"
+  if [[ -f "$ht_src" ]]; then
+    cp -- "$ht_src" "${new_dir}/.htaccess"
+  else
+    printf '%s\n' 'Require all denied' > "${new_dir}/.htaccess"
+  fi
+  if [[ -d "$cache" ]]; then
+    mv -- "$cache" "$old_dir"
+  fi
+  if ! mv -- "$new_dir" "$cache"; then
+    if [[ -d "$old_dir" ]]; then
+      mv -- "$old_dir" "$cache"
+    fi
+    exit 1
+  fi
+  export SILVERSTRIPE_CACHE_SWAP_ID="$run_id"
+}
+
+# Remove staging directories left by reset_silverstripe_web_cache after PHP has
+# restarted. Failures are warnings only so set -e does not abort deploy.
+cleanup_silverstripe_web_cache_staging() {
+  local app="$SITEHOST_APP_PATH"
+  local id="${SILVERSTRIPE_CACHE_SWAP_ID:-}"
+  local path
+  assert_absolute_path "SITEHOST_APP_PATH" "$app"
+  _silverstripe_cache_rm_staging() {
+    rm -rf -- "$1" || echo "::warning title=Silverstripe cache cleanup::Could not remove $1"
+  }
+  if [[ -n "$id" ]]; then
+    _silverstripe_cache_rm_staging "${app}/silverstripe-cache.old.${id}"
+  fi
+  shopt -s nullglob
+  for path in "${app}/silverstripe-cache.old."* "${app}/silverstripe-cache.new."*; do
+    _silverstripe_cache_rm_staging "$path"
+  done
+  shopt -u nullglob
 }
 
 # Reload PHP so the process serving the site reads the new code and .env.
