@@ -302,6 +302,7 @@ build_site
 run_talaria_steps
 reset_silverstripe_web_cache
 restart_php
+cleanup_silverstripe_web_cache_staging
 echo "Deployed ${DEPLOY_SHA} at ${SITEHOST_APP_PATH}"
 gitc rev-parse HEAD
 gitc status -sb
